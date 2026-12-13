@@ -1,0 +1,158 @@
+name: Daily analysis
+
+# fetch    -> download new games, work out how many analysis jobs are needed
+# analyse  -> N parallel jobs, each analysing its shard of the pending games
+# publish  -> merge the analyses, commit data/, build and deploy the site
+#
+# On a normal day there are only a few new games and a single analysis job.
+# On the first run (thousands of games) up to MAX_SHARDS jobs run in parallel.
+
+on:
+  schedule:
+    - cron: "17 5 * * *"  # every day at 05:17 UTC
+  workflow_dispatch:
+    inputs:
+      max_shards:
+        description: "Maximum number of parallel analysis jobs"
+        default: "16"
+      max_minutes:
+        description: "Stockfish time budget per job (minutes)"
+        default: "45"
+  push:
+    branches: [main]
+    paths: ["src/**", ".github/workflows/update.yml"]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: update
+  cancel-in-progress: false
+
+env:
+  CHESSCOM_USERNAME: ${{ vars.CHESSCOM_USERNAME }}
+  LICHESS_USERNAME: ${{ vars.LICHESS_USERNAME }}
+  LICHESS_TOKEN: ${{ secrets.LICHESS_TOKEN }}
+  TIMEZONE: ${{ vars.TIMEZONE || 'Europe/Paris' }}
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+
+      - name: Fetch new games
+        run: chess-analyser fetch
+
+      - name: Plan the analysis
+        id: plan
+        run: chess-analyser plan --games-per-shard 800 --max-shards "${{ inputs.max_shards || vars.MAX_SHARDS || '16' }}" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: games
+          path: data
+          retention-days: 1
+
+  analyse:
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.fetch.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install Stockfish and chess-analyser
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q stockfish
+          pip install .
+      - uses: actions/download-artifact@v4
+        with:
+          name: games
+          path: data
+
+      - name: Analyse shard ${{ matrix.shard }}/${{ needs.fetch.outputs.count }}
+        run: >
+          chess-analyser analyse
+          --stockfish /usr/games/stockfish
+          --shard "${{ matrix.shard }}/${{ needs.fetch.outputs.count }}"
+          --max-minutes "${{ inputs.max_minutes || vars.MAX_MINUTES || '45' }}"
+          --export "analyses-${{ matrix.shard }}.jsonl"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: analyses-${{ matrix.shard }}
+          path: analyses-${{ matrix.shard }}.jsonl
+          retention-days: 1
+
+  publish:
+    needs: [fetch, analyse]
+    # Publish whatever was analysed even if one analysis job failed.
+    if: ${{ !cancelled() && needs.fetch.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: games
+          path: data
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: analyses-*
+          path: analyses
+          merge-multiple: true
+
+      - name: Merge analyses
+        run: |
+          shopt -s nullglob
+          chess-analyser merge analyses/*.jsonl
+
+      - name: Commit data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          [ -d data ] && git add data
+          if git diff --cached --quiet; then
+            echo "No new data."
+          else
+            git commit -m "Update games ($(date -u +%F))"
+            git pull --rebase -q && git push
+          fi
+
+      - name: Build site
+        run: chess-analyser site --out site
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

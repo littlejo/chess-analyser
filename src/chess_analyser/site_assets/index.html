@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chess Analysis</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%99%9E%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+</head>
+<body>
+  <header class="page-header">
+    <div>
+      <h1>Chess Analysis</h1>
+      <p class="muted" id="subtitle">Loading…</p>
+    </div>
+    <div class="filters" role="group" aria-label="Filters">
+      <label>Site
+        <select id="f-source"></select>
+      </label>
+      <label>Time control
+        <select id="f-tc"></select>
+      </label>
+    </div>
+  </header>
+
+  <main id="app">
+    <section class="tiles" id="tiles"></section>
+
+    <section class="card" id="insights-card">
+      <h2>What to work on</h2>
+      <ul class="insights" id="insights"></ul>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>Rating history</h2>
+        <p class="muted small">Last rating of each day, rated games only.</p>
+        <div class="chart"><canvas id="c-rating"></canvas></div>
+      </div>
+      <div class="card">
+        <h2>Results per month</h2>
+        <div class="chart"><canvas id="c-monthly"></canvas></div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>Errors by game phase</h2>
+        <p class="muted small">Per 100 of your moves, according to Stockfish.</p>
+        <div class="chart"><canvas id="c-phases"></canvas></div>
+        <div class="table-wrap"><table class="data compact" id="t-phases"></table></div>
+      </div>
+      <div class="card">
+        <h2>Time management</h2>
+        <div class="mini-tiles" id="time-tiles"></div>
+        <h3>How you lose</h3>
+        <div id="losses-by"></div>
+        <h3>How you win</h3>
+        <div id="wins-by"></div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>Openings as White</h2>
+        <div class="table-wrap"><table class="data" id="t-open-white"></table></div>
+      </div>
+      <div class="card">
+        <h2>Openings as Black</h2>
+        <div class="table-wrap"><table class="data" id="t-open-black"></table></div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>Score by rating difference</h2>
+        <p class="muted small">Opponent's rating minus yours.</p>
+        <div class="chart"><canvas id="c-opponents"></canvas></div>
+      </div>
+      <div class="card">
+        <h2>Score by time of day</h2>
+        <p class="muted small" id="tz-note"></p>
+        <div class="chart"><canvas id="c-hours"></canvas></div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>Converting advantages</h2>
+        <p class="muted small">A position counts as “winning” from 80% win chance according to Stockfish (after move 5).</p>
+        <div class="mini-tiles" id="conversion"></div>
+        <h3>After a game</h3>
+        <div class="mini-tiles" id="after"></div>
+      </div>
+      <div class="card">
+        <h2>Latest blunders</h2>
+        <div class="table-wrap"><table class="data" id="t-blunders"></table></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Latest games</h2>
+      <div class="table-wrap"><table class="data" id="t-recent"></table></div>
+    </section>
+  </main>
+
+  <footer class="muted small" id="footer"></footer>
+  <script src="app.js"></script>
+</body>
+</html>
