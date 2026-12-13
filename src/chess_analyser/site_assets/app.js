@@ -384,7 +384,6 @@ function renderRecent(v) {
 // Moves are stored as UCI; the board is replayed here without a chess library:
 // only castling, en passant and promotion need special handling.
 
-const GLYPHS = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const REPLAY = { id: null, boards: [], sans: [], froms: [], tos: [], wins: [], ply: 0, flip: false };
 
 function startBoard() {
@@ -456,7 +455,7 @@ function drawBoard() {
       const cls = `sq ${(rank + file) % 2 ? "light" : "dark"}${last.includes(idx) ? " hl" : ""}`;
       const coords = (row === 7 ? `<span class="coord file">${"abcdefgh"[file]}</span>` : "") +
         (col === 0 ? `<span class="coord rank">${rank + 1}</span>` : "");
-      const glyph = piece ? `<span class="pc ${piece === piece.toUpperCase() ? "w" : "b"}">${GLYPHS[piece.toLowerCase()]}︎</span>` : "";
+      const glyph = piece ? `<span class="pc pc-${piece === piece.toUpperCase() ? "w" : "b"}${piece.toLowerCase()}"></span>` : "";
       html += `<div class="${cls}">${coords}${glyph}</div>`;
     }
   }

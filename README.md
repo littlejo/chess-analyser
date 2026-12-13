@@ -91,5 +91,7 @@ environment variables.
   two sites, and rebuilds pre-game ratings for chess.com, which exports
   post-game ones.
 - `site_assets/`: the page (HTML/CSS/JS + Chart.js), which reads `data.json`.
+  Chess pieces: "cburnett" set by Colin M. L. Burnett (Wikimedia Commons,
+  BSD / GPL / GFDL / CC BY-SA 3.0), see `pieces.css`.
 
 Tests: `pytest`.
