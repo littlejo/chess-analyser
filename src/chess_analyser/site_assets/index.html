@@ -131,6 +131,37 @@
       </div>
     </section>
 
+    <section class="card" id="notable-card">
+      <h2>Notable games</h2>
+      <p class="muted small">Pick a game to replay it here. Use the arrow keys to step through the moves.</p>
+      <div class="notable" id="notable"></div>
+      <div class="viewer" id="viewer" hidden>
+        <div class="viewer-head">
+          <div>
+            <h3 id="viewer-title"></h3>
+            <p class="muted small" id="viewer-sub"></p>
+          </div>
+          <button type="button" class="btn" id="viewer-close">Close</button>
+        </div>
+        <div class="viewer-body">
+          <div class="board-wrap">
+            <div class="board" id="board" role="img" aria-label="Chess board"></div>
+            <div class="controls">
+              <button type="button" class="btn" id="v-first" aria-label="Start">⏮</button>
+              <button type="button" class="btn" id="v-prev" aria-label="Previous move">◀</button>
+              <span id="v-pos" class="muted"></span>
+              <button type="button" class="btn" id="v-next" aria-label="Next move">▶</button>
+              <button type="button" class="btn" id="v-last" aria-label="End">⏭</button>
+            </div>
+          </div>
+          <div class="viewer-side">
+            <div class="chart chart-small"><canvas id="c-replay"></canvas></div>
+            <ol class="movelist" id="movelist"></ol>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="card">
       <h2>Latest blunders</h2>
       <div class="table-wrap"><table class="data" id="t-blunders"></table></div>

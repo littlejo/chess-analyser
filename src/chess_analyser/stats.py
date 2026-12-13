@@ -22,6 +22,7 @@ RECENT_GAMES = 1000  # size of the "recent" period
 MIN_FILTER_GAMES = 20  # sources / time classes with fewer games get no filter entry
 PROVISIONAL_GAMES = 20  # first rated games of each rating pool, left out of the rating chart
 ROLLING_GAMES = 200  # window of the rolling performance curve
+NOTABLE_MIN_MOVES = 40  # minimum length (full moves) for the "most accurate game"
 MIN_MOVE_GAMES = 30  # games needed before a first move gets a performance comparison
 REPERTOIRE_MOVES = 5  # first moves shown individually in the repertoire chart, the rest is "Other"
 DAY_PARTS = [(0, 6, "at night"), (6, 12, "in the morning"), (12, 18, "in the afternoon"), (18, 24, "in the evening")]
@@ -219,6 +220,7 @@ def summarize_moves(game):
     pressure = {"moves": 0, "acc": 0.0, "mistake": 0, "blunder": 0}
     normal = {"moves": 0, "acc": 0.0, "mistake": 0, "blunder": 0}
     max_win, min_win = 0.0, 100.0
+    won_moves = lost_moves = 0  # own moves played from a won (>= 90%) / lost (<= 10%) position
     base = game.get("base")
     for ply, color, ph, wb, wa, acc, clock in iter_moves(game):
         if color != game["color"]:
@@ -237,12 +239,16 @@ def summarize_moves(game):
                 t[kind] += 1
         if ply >= 10:
             max_win, min_win = max(max_win, wb), min(min_win, wb)
+            won_moves += wb >= 90
+            lost_moves += wb <= 10
     return {
         "phase": phase,
         "pressure": pressure,
         "normal": normal,
         "max_win": max_win,
         "min_win": min_win,
+        "won_moves": won_moves,
+        "lost_moves": lost_moves,
         "accuracy": game["analysis"]["accuracy"].get(game["color"]),
     }
 
@@ -332,6 +338,7 @@ def _rating_series(games, provisional, rolling):
 
 def _extreme_game(g, tz):
     return {
+        "id": g["id"],
         "date": datetime.fromtimestamp(g["end_time"], tz).strftime("%Y-%m-%d"),
         "opp_name": g["opp_name"],
         "opp_rating": g["opp_rating"],
@@ -420,6 +427,40 @@ def _switch_analysis(games, color):
             "other_old": performance_rating(during(o)), "other_new": performance_rating(during(n)),
         })
     return result
+
+
+def _notable(games, summaries_by_id, tz, provisional):
+    """A handful of remarkable games, each with the reason it was picked."""
+    analysed = [g for g in games if g["id"] in summaries_by_id]
+    summary = lambda g: summaries_by_id[g["id"]]  # noqa: E731
+    plies = lambda g: len(g["moves"].split())  # noqa: E731
+    wins = [g for g in analysed if g["result"] == "win"]
+    out = []
+
+    def pick(key, title, candidates, sort_key, detail):
+        if candidates:
+            # Ties go to the most recent game.
+            g = max(candidates, key=lambda g: (sort_key(g), g["end_time"]))
+            out.append({"key": key, "title": title, "detail": detail(g), "game": _game_row(g, summaries_by_id, tz)})
+
+    pick("accurate", f"Most accurate game ({NOTABLE_MIN_MOVES}+ moves)",
+         [g for g in analysed if plies(g) >= 2 * NOTABLE_MIN_MOVES and summary(g)["accuracy"] is not None],
+         lambda g: summary(g)["accuracy"], lambda g: f"{summary(g)['accuracy']:.1f}% accuracy")
+    # Many games hit the 2% / 98% cap of the win% scale: among them, prefer the longest stretch lost / won.
+    pick("comeback", "Biggest comeback", wins,
+         lambda g: (-round(summary(g)["min_win"]), summary(g)["lost_moves"]),
+         lambda g: f"won from {summary(g)['min_win']:.0f}% win chance, lost for {summary(g)['lost_moves']} moves")
+    pick("painful", "Most painful loss", [g for g in analysed if g["result"] == "loss"],
+         lambda g: (round(summary(g)["max_win"]), summary(g)["won_moves"]),
+         lambda g: f"lost from {summary(g)['max_win']:.0f}% win chance, won for {summary(g)['won_moves']} moves")
+    pick("upset", "Biggest upset",
+         [g for g in wins if g["rated"] and g["rating"] and g["opp_rating"] and g["id"] not in provisional],
+         lambda g: g["opp_rating"] - g["rating"], lambda g: f"beat a player rated {g['opp_rating'] - g['rating']:+d} above you")
+    pick("fastest", "Fastest checkmate", [g for g in wins if g["termination"] == "checkmate"],
+         lambda g: -plies(g), lambda g: f"mate in {(plies(g) + 1) // 2} moves")
+    pick("longest", "Longest game", [g for g in games if g["moves"]],
+         plies, lambda g: f"{(plies(g) + 1) // 2} moves")
+    return out
 
 
 def _by_time_class(games, summaries_by_id):
@@ -550,6 +591,7 @@ def _conversion(games, summaries_by_id):
 def _game_row(g, summaries_by_id, tz):
     s = summaries_by_id.get(g["id"])
     return {
+        "id": g["id"],
         "date": datetime.fromtimestamp(g["end_time"], tz).strftime("%Y-%m-%d %H:%M"),
         "source": g["source"],
         "time_class": g["time_class"],
@@ -785,6 +827,7 @@ def build_view(games, summaries_by_id, tz, ctx):
         "rating": _rating_series(games, ctx["provisional"], ctx["rolling"]),
         "rating_by_color": _rating_by_color(games),
         "extremes": _extremes(games, tz, ctx["provisional"]),
+        "notable": _notable(games, summaries_by_id, tz, ctx["provisional"]),
         "main_pool_moves": _main_pool_moves(games),
         "by_time_class": _by_time_class(games, summaries_by_id),
         "monthly": _monthly(games, tz),
@@ -801,6 +844,10 @@ def build_view(games, summaries_by_id, tz, ctx):
         "blunders": _blunders(games, tz),
     }
     view["insights"] = insights(view)
+    # Games the site can replay: their moves and evaluations are stored once, in report["replays"].
+    ctx["replays"].update(n["game"]["id"] for n in view["notable"])
+    for row in view["extremes"]:
+        ctx["replays"].update(g["id"] for g in (row["best_win"], row["worst_loss"]) if g)
     return view
 
 
@@ -838,7 +885,8 @@ def build_report(games, players, tz_name="UTC", recent_games=RECENT_GAMES):
 
     sources = [s for s in SOURCES if sum(g["source"] == s for g in games) >= MIN_FILTER_GAMES]
     time_classes = [tc for tc in TIME_CLASSES if sum(g["time_class"] == tc for g in games) >= MIN_FILTER_GAMES]
-    ctx = {"provisional": _provisional_ids(games), "move_order": _move_order(games), "rolling": rolling_performance(games)}
+    ctx = {"provisional": _provisional_ids(games), "move_order": _move_order(games),
+           "rolling": rolling_performance(games), "replays": set()}
 
     views = {}
     for src in ("all",) + tuple(sources):
@@ -865,4 +913,8 @@ def build_report(games, players, tz_name="UTC", recent_games=RECENT_GAMES):
         "time_classes": time_classes,
         "move_order": ctx["move_order"],
         "views": views,
+        "replays": {
+            g["id"]: {"moves": g["moves"], "evals": g["analysis"]["evals"] if g.get("analysis") else None}
+            for g in games if g["id"] in ctx["replays"]
+        },
     }

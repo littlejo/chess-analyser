@@ -275,14 +275,16 @@ function gameLink(g, text) {
 }
 
 function renderExtremes(v) {
-  const cell = (g) => g
+  const cell = (g, title, result) => g
     ? `${gameLink(g, `${g.opp_name} (${g.opp_rating})`)}<br><span class="muted small-cell">${esc(g.date)} · you ${g.rating} · ` +
-      `<span class="dot ${g.color}"></span> · ${esc(g.opening)} · ${TERMINATION_LABELS[g.termination] || ""}</span>`
+      `<span class="dot ${g.color}"></span> · ${esc(g.opening)} · ${TERMINATION_LABELS[g.termination] || ""}</span>` +
+      (DATA.replays[g.id] ? ` <button type="button" class="link-btn" data-replay="${esc(g.id)}" data-title="${esc(title)}" ` +
+        `data-game="${esc(JSON.stringify({ ...g, result }))}">Replay</button>` : "")
     : "–";
   $("t-extremes").innerHTML = v.extremes.length
     ? `<tr><th>Pool</th><th>Best win</th><th>Worst loss</th></tr>` +
       v.extremes.map((r) => `<tr><td>${SOURCE_LABELS[r.source]} ${TC_LABELS[r.time_class].toLowerCase()}</td>` +
-        `<td>${cell(r.best_win)}</td><td>${cell(r.worst_loss)}</td></tr>`).join("")
+        `<td>${cell(r.best_win, "Best win", "win")}</td><td>${cell(r.worst_loss, "Worst loss", "loss")}</td></tr>`).join("")
     : `<tr><td class="empty">Not enough rated games.</td></tr>`;
 }
 
@@ -377,6 +379,210 @@ function renderRecent(v) {
       `<td>${esc(g.opening ?? "")}</td><td class="num">${pct(g.accuracy, 1)}</td></tr>`).join("");
 }
 
+
+// --- Game replay ------------------------------------------------------------
+// Moves are stored as UCI; the board is replayed here without a chess library:
+// only castling, en passant and promotion need special handling.
+
+const GLYPHS = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
+const REPLAY = { id: null, boards: [], sans: [], froms: [], tos: [], wins: [], ply: 0, flip: false };
+
+function startBoard() {
+  const board = Array(64).fill(null);
+  "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR".split("/").forEach((row, i) => {
+    let file = 0;
+    for (const ch of row) {
+      if (/\d/.test(ch)) file += Number(ch);
+      else board[(7 - i) * 8 + file++] = ch;
+    }
+  });
+  return board;
+}
+
+const square = (name) => (name.charCodeAt(0) - 97) + (name.charCodeAt(1) - 49) * 8;
+
+function applyMove(board, uci) {
+  const next = board.slice();
+  const from = square(uci.slice(0, 2)), to = square(uci.slice(2, 4));
+  const piece = next[from];
+  const kind = piece.toLowerCase();
+  const fileDiff = (to % 8) - (from % 8);
+  let capture = next[to] !== null;
+  let san = null;
+  if (kind === "k" && Math.abs(fileDiff) === 2) {
+    const rank = Math.floor(from / 8);
+    const rookFrom = rank * 8 + (fileDiff > 0 ? 7 : 0), rookTo = rank * 8 + (fileDiff > 0 ? 5 : 3);
+    next[rookTo] = next[rookFrom];
+    next[rookFrom] = null;
+    san = fileDiff > 0 ? "O-O" : "O-O-O";
+  } else if (kind === "p" && fileDiff !== 0 && !capture) {
+    next[Math.floor(from / 8) * 8 + (to % 8)] = null; // en passant
+    capture = true;
+  }
+  const promo = uci[4];
+  next[to] = promo ? (piece === "P" ? promo.toUpperCase() : promo) : piece;
+  next[from] = null;
+  if (!san) {
+    const dest = uci.slice(2, 4);
+    san = kind === "p" ? (capture ? `${uci[0]}x${dest}` : dest) : `${kind.toUpperCase()}${capture ? "x" : ""}${dest}`;
+    if (promo) san += `=${promo.toUpperCase()}`;
+  }
+  return { board: next, san, from, to };
+}
+
+function winPercent(cp) {
+  const c = Math.max(-1000, Math.min(1000, cp));
+  return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * c)) - 1);
+}
+
+function moveNag(ply) {
+  // Same thresholds as the Python side: win% lost by the mover.
+  const w = REPLAY.wins;
+  if (!w.length || ply + 1 >= w.length) return null;
+  const drop = ply % 2 === 0 ? w[ply] - w[ply + 1] : w[ply + 1] - w[ply];
+  return drop >= 15 ? ["??", "blunder"] : drop >= 10 ? ["?", "mistake"] : drop >= 5 ? ["?!", "inaccuracy"] : null;
+}
+
+function drawBoard() {
+  const board = REPLAY.boards[REPLAY.ply];
+  const last = REPLAY.ply > 0 ? [REPLAY.froms[REPLAY.ply - 1], REPLAY.tos[REPLAY.ply - 1]] : [];
+  let html = "";
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 8; col++) {
+      const rank = REPLAY.flip ? row : 7 - row;
+      const file = REPLAY.flip ? 7 - col : col;
+      const idx = rank * 8 + file;
+      const piece = board[idx];
+      const cls = `sq ${(rank + file) % 2 ? "light" : "dark"}${last.includes(idx) ? " hl" : ""}`;
+      const coords = (row === 7 ? `<span class="coord file">${"abcdefgh"[file]}</span>` : "") +
+        (col === 0 ? `<span class="coord rank">${rank + 1}</span>` : "");
+      const glyph = piece ? `<span class="pc ${piece === piece.toUpperCase() ? "w" : "b"}">${GLYPHS[piece.toLowerCase()]}︎</span>` : "";
+      html += `<div class="${cls}">${coords}${glyph}</div>`;
+    }
+  }
+  $("board").innerHTML = html;
+  const n = REPLAY.sans.length;
+  $("v-pos").textContent = REPLAY.ply === 0 ? `Start / ${Math.ceil(n / 2)}` : `Move ${Math.ceil(REPLAY.ply / 2)} / ${Math.ceil(n / 2)}`;
+  document.querySelectorAll("#movelist .move").forEach((el) => el.classList.toggle("current", Number(el.dataset.ply) === REPLAY.ply - 1));
+  const current = document.querySelector("#movelist .move.current");
+  if (current) current.scrollIntoView({ block: "nearest" });
+  const chart = charts["c-replay"];
+  if (chart) {
+    chart.data.datasets[0].pointRadius = REPLAY.wins.map((_, i) => (i === REPLAY.ply ? 5 : 0));
+    chart.update("none");
+  }
+}
+
+function goTo(ply) {
+  REPLAY.ply = Math.max(0, Math.min(REPLAY.sans.length, ply));
+  drawBoard();
+}
+
+function openReplay(id, title, g) {
+  const data = DATA.replays[id];
+  if (!data) return;
+  REPLAY.id = id;
+  REPLAY.flip = g.color === "black";
+  REPLAY.boards = [startBoard()];
+  REPLAY.sans = []; REPLAY.froms = []; REPLAY.tos = [];
+  for (const uci of data.moves.split(" ").filter(Boolean)) {
+    const m = applyMove(REPLAY.boards[REPLAY.boards.length - 1], uci);
+    REPLAY.boards.push(m.board); REPLAY.sans.push(m.san); REPLAY.froms.push(m.from); REPLAY.tos.push(m.to);
+  }
+  // Win% from White's point of view for the nags, from the player's for the chart.
+  REPLAY.wins = data.evals ? data.evals.map(winPercent) : [];
+
+  $("viewer-title").textContent = title;
+  $("viewer-sub").innerHTML = `vs ${esc(g.opp_name)} (${g.opp_rating ?? "?"}) · ${esc(g.date)} · ` +
+    `${g.result ? `<span class="res ${g.result}">${RESULT_LABELS[g.result]}</span> · ` : ""}` +
+    `you play ${g.color === "white" ? "White" : "Black"} · <a href="${esc(g.url)}" target="_blank" rel="noopener">open on ${g.url.includes("lichess") ? "lichess" : "chess.com"}</a>`;
+
+  let list = "";
+  REPLAY.sans.forEach((san, i) => {
+    if (i % 2 === 0) list += `<li class="num">${i / 2 + 1}.</li>`;
+    const nag = moveNag(i);
+    list += `<li><button type="button" class="move" data-ply="${i}">${esc(san)}${nag ? `<span class="nag ${nag[1]}">${nag[0]}</span>` : ""}</button></li>`;
+  });
+  if (REPLAY.sans.length % 2) list += "<li></li>";
+  $("movelist").innerHTML = list;
+
+  const mine = REPLAY.wins.map((w) => (g.color === "white" ? w : 100 - w));
+  drawChart("c-replay", mine.length ? {
+    type: "line",
+    data: {
+      labels: mine.map((_, i) => i),
+      datasets: [{
+        label: "Your win chance", data: mine, borderColor: cssVar("--series-1"), backgroundColor: cssVar("--series-1"),
+        borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, tension: 0.2, fill: false,
+      }],
+    },
+    options: {
+      animation: false,
+      interaction: { mode: "index", intersect: false },
+      onClick: (_, els) => els.length && goTo(els[0].index),
+      scales: axes({ min: 0, max: 100, ticks: { callback: (x) => `${x}%`, stepSize: 50 } }, { display: false }),
+      plugins: {
+        legend: { display: false },
+        tooltip: { callbacks: { title: (items) => (items[0].dataIndex === 0 ? "Start" : `Move ${Math.ceil(items[0].dataIndex / 2)}`), label: (c) => `Your win chance ${pct(c.parsed.y)}` } },
+      },
+    },
+  } : null);
+
+  $("viewer").hidden = false;
+  document.querySelectorAll(".notable-item").forEach((el) => el.classList.toggle("active", el.dataset.replay === id));
+  goTo(0);
+  $("viewer").scrollIntoView({ block: "nearest" });
+}
+
+function renderNotable(v) {
+  const items = v.notable;
+  $("notable").innerHTML = items.length
+    ? items.map((n, i) => {
+        const g = n.game;
+        return `<button type="button" class="notable-item" data-replay="${esc(g.id)}" data-index="${i}">` +
+          `<span class="label">${esc(n.title)}</span><span class="value">${esc(n.detail)}</span>` +
+          `<span class="sub">vs ${esc(g.opp_name)} (${g.opp_rating ?? "?"}) · ${esc(g.date.slice(0, 10))} · ` +
+          `${RESULT_LABELS[g.result]} · ${SOURCE_LABELS[g.source]} ${esc(g.time_control)}</span></button>`;
+      }).join("")
+    : `<p class="empty">No analysed games for this filter.</p>`;
+  document.querySelectorAll(".notable-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      const n = items[Number(el.dataset.index)];
+      openReplay(n.game.id, `${n.title}: ${n.detail}`, n.game);
+    });
+  });
+  if (REPLAY.id && !DATA.replays[REPLAY.id]) $("viewer").hidden = true;
+}
+
+function initReplay() {
+  $("v-first").addEventListener("click", () => goTo(0));
+  $("v-prev").addEventListener("click", () => goTo(REPLAY.ply - 1));
+  $("v-next").addEventListener("click", () => goTo(REPLAY.ply + 1));
+  $("v-last").addEventListener("click", () => goTo(REPLAY.sans.length));
+  $("viewer-close").addEventListener("click", () => {
+    $("viewer").hidden = true;
+    document.querySelectorAll(".notable-item").forEach((el) => el.classList.remove("active"));
+  });
+  $("movelist").addEventListener("click", (e) => {
+    const btn = e.target.closest(".move");
+    if (btn) goTo(Number(btn.dataset.ply) + 1);
+  });
+  document.addEventListener("keydown", (e) => {
+    if ($("viewer").hidden || /SELECT|INPUT|TEXTAREA/.test(document.activeElement?.tagName || "")) return;
+    const keys = { ArrowLeft: -1, ArrowRight: 1 };
+    if (e.key in keys) { e.preventDefault(); goTo(REPLAY.ply + keys[e.key]); }
+    else if (e.key === "Home") { e.preventDefault(); goTo(0); }
+    else if (e.key === "End") { e.preventDefault(); goTo(REPLAY.sans.length); }
+  });
+  // Replay buttons in other tables (best win / worst loss).
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest(".link-btn[data-replay]");
+    if (!btn) return;
+    openReplay(btn.dataset.replay, btn.dataset.title, JSON.parse(btn.dataset.game));
+    $("notable-card").scrollIntoView({ block: "start" });
+  });
+}
+
 function currentKey() {
   return `${$("f-source").value}-${$("f-tc").value}-${$("f-period").value}`;
 }
@@ -407,6 +613,7 @@ function render() {
   renderRating(v);
   renderRatingByColor(v);
   renderExtremes(v);
+  renderNotable(v);
   renderByTimeClass(v);
   renderRepertoire(v);
   renderMonthly(v);
@@ -444,6 +651,7 @@ async function init() {
     if (value && [...$(id).options].some((o) => o.value === value)) $(id).value = value;
   }
   for (const id of ["f-source", "f-tc", "f-period"]) $(id).addEventListener("change", render);
+  initReplay();
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
   render();
 }

@@ -193,3 +193,19 @@ def test_switch_is_measured_against_the_other_colour():
     assert (sw["old"], sw["new"]) == ("1.c4", "1.e4")
     assert sw["new_perf"] - sw["old_perf"] > 100
     assert abs((sw["new_perf"] - sw["old_perf"]) - (sw["other_new"] - sw["other_old"])) < 60
+
+
+def test_notable_games_and_replays():
+    rng = random.Random(1)
+    games = [make_game(i, rng) for i in range(300)]
+    for g in games:
+        g["moves"] = " ".join(["e2e4", "e7e5"] * (41 if g["id"].endswith("3") else 20))  # some games of 41 moves
+    report = build_report(games, {}, tz_name="UTC")
+    notable = report["views"]["all-all-all"]["notable"]
+    assert [n["key"] for n in notable] == ["accurate", "comeback", "painful", "upset", "fastest", "longest"]
+    for n in notable:
+        assert n["game"]["id"] in report["replays"]
+    best = notable[0]["game"]
+    assert best["accuracy"] == max(
+        g["analysis"]["accuracy"][g["color"]] for g in games if g["analysis"] and len(g["moves"].split()) >= 80
+    )
