@@ -53,6 +53,9 @@ def _cp_from_win(w):
 
 def _make_game(rng, i, source, tc, base, inc, t, rating, tilt):
     color = "white" if rng.random() < 0.5 else "black"
+    # The demo player switches from 1.c4 to 1.e4 halfway through.
+    white_move = ("e2e4" if t > START + 365 * DAY else "c2c4") if rng.random() < 0.9 else rng.choice(["d2d4", "g1f3"])
+    black_move = rng.choice(["d7d6", "d7d6", "d7d6", "g7g6", "c7c5"])
     family = rng.choice(list(OPENINGS[color]))
     opp_rating = rating + round(rng.gauss(0, 110))
     hour = int(rng.choice([8, 12, 13, 18, 19, 20, 21, 21, 22, 22, 23, 0, 1]) + rng.random())
@@ -122,7 +125,7 @@ def _make_game(rng, i, source, tc, base, inc, t, rating, tilt):
         "eco": None,
         "opening": opening,
         "family": family,
-        "moves": "",
+        "moves": f"{white_move} {black_move}",
         "clocks": clocks,
         "analysis": {"engine": "demo", "evals": evals, "phases": [mid, end if end < plies else None],
                      "accuracy": accuracy, "errors": errors},

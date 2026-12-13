@@ -1,9 +1,11 @@
 """Aggregate stored games into the JSON consumed by the static site.
 
-Stats are precomputed for every (source, time class) filter combination so the
-site needs no logic beyond rendering.
+Stats are precomputed for every (source, time class, period) filter combination
+so the site needs no logic beyond rendering.
 """
 
+import math
+import re
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
@@ -14,22 +16,38 @@ PHASES = ("opening", "middlegame", "endgame")
 TIME_CLASSES = ("bullet", "blitz", "rapid", "classical", "daily")
 SOURCES = ("chesscom", "lichess")
 SOURCE_LABELS = {"chesscom": "chess.com", "lichess": "lichess"}
+TC_LABELS = {"bullet": "bullet", "blitz": "blitz", "rapid": "rapid", "classical": "classical", "daily": "daily"}
 WINNING = 80.0  # win% from which a position counts as "winning"
-RATING_BUCKETS = [
-    (None, -200, "< -200"),
-    (-200, -100, "-200 to -100"),
-    (-100, 0, "-100 to 0"),
-    (0, 100, "0 to +100"),
-    (100, 200, "+100 to +200"),
-    (200, None, "> +200"),
-]
+RECENT_GAMES = 1000  # size of the "recent" period
+MIN_FILTER_GAMES = 20  # sources / time classes with fewer games get no filter entry
+PROVISIONAL_GAMES = 20  # first rated games of each rating pool, left out of the rating chart
+REPERTOIRE_MOVES = 5  # first moves shown individually in the repertoire chart, the rest is "Other"
 DAY_PARTS = [(0, 6, "at night"), (6, 12, "in the morning"), (12, 18, "in the afternoon"), (18, 24, "in the evening")]
 PHASE_NAMES = {"opening": "the opening", "middlegame": "the middlegame", "endgame": "the endgame"}
 COLOR_NAMES = {"white": "White", "black": "Black"}
 
 
+def _rating_buckets(step=25, edge=150):
+    """Opponent rating minus yours: open-ended tails, `step`-wide buckets in between."""
+    def fmt(x):
+        return "0" if x == 0 else f"{x:+d}"
+
+    buckets = [(None, -edge, f"< -{edge}")]
+    for lo in range(-edge, edge, step):
+        buckets.append((lo, lo + step, f"{fmt(lo)}..{fmt(lo + step)}"))
+    buckets.append((edge, None, f"> +{edge}"))
+    return buckets
+
+
+RATING_BUCKETS = _rating_buckets()
+
+
 def score(wins, draws, games):
     return round(100 * (wins + 0.5 * draws) / games, 1) if games else None
+
+
+def _points(g):
+    return 1.0 if g["result"] == "win" else 0.5 if g["result"] == "draw" else 0.0
 
 
 def _wdl(games):
@@ -42,6 +60,108 @@ def _mean(xs):
     xs = [x for x in xs if x is not None]
     return round(sum(xs) / len(xs), 1) if xs else None
 
+
+def expected_score(rating, opp_rating):
+    return 1 / (1 + 10 ** ((opp_rating - rating) / 400))
+
+
+def performance_rating(games, min_games=10):
+    """Rating R at which the Elo-expected score against these opponents equals the actual score.
+
+    Only rated games count: casual games (e.g. against bots shown at 3000) carry meaningless ratings.
+    """
+    games = [g for g in games if g.get("opp_rating") and g.get("rated", True)]
+    if len(games) < min_games:
+        return None
+    points = sum(_points(g) for g in games)
+    opps = [g["opp_rating"] for g in games]
+    lo, hi = min(opps) - 800, max(opps) + 800
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if sum(expected_score(mid, o) for o in opps) < points:
+            lo = mid
+        else:
+            hi = mid
+    return round((lo + hi) / 2)
+
+
+# --- Openings ---------------------------------------------------------------
+
+def clean_opening(name):
+    """Drop move sequences chess.com appends to names: 'Pirc Defense...4.f4 Bg7' -> 'Pirc Defense'."""
+    if not name:
+        return None
+    return re.split(r"\.\.\.|\s\d+\.", name)[0].strip(" :,") or None
+
+
+# chess.com family names that lichess calls differently (keys as built by _family_key).
+FAMILY_ALIASES = {
+    "indiangame": "indiandefense",
+    "queenspawnopening": "queenspawngame",
+    "kingspawnopening": "kingspawngame",
+}
+
+
+def _family_key(family):
+    """Same key for 'Caro-Kann Defense' / 'Caro Kann Defense', "King's Indian" / 'Kings Indian'."""
+    key = re.sub(r"[^a-z0-9]", "", family.lower())
+    return FAMILY_ALIASES.get(key, key)
+
+
+def normalize_openings(games):
+    """Return copies of the games with cleaned opening names and one spelling per family.
+
+    chess.com and lichess spell the same family differently; the spelling with
+    punctuation (lichess style) wins, then the most common one.
+    """
+    cleaned = []
+    spellings = defaultdict(Counter)
+    for g in games:
+        opening = clean_opening(g.get("opening"))
+        family = opening.split(":")[0].split(",")[0].strip() if opening else "Unknown"
+        spellings[_family_key(family)][family] += 1
+        cleaned.append((g, opening, family))
+    display = {
+        key: max(names, key=lambda n: ((("'" in n) + ("-" in n)), names[n]))
+        for key, names in spellings.items()
+    }
+    return [{**g, "opening": opening, "family": display[_family_key(family)]} for g, opening, family in cleaned]
+
+
+def pre_game_ratings(games):
+    """Return copies of the games where `rating` / `opp_rating` are the ratings before the game.
+
+    lichess exports pre-game ratings, chess.com post-game ones. For chess.com the
+    player's pre-game rating is the rating after their previous game in the same
+    pool, and the opponent's is estimated by undoing the same rating change.
+    `rating_after` keeps the post-game rating when it is known.
+    """
+    out, last = [], {}
+    for g in sorted(games, key=lambda g: g["end_time"]):
+        if g["source"] != "chesscom" or not g["rated"] or not g["rating"]:
+            out.append(g)
+            continue
+        pool = g["time_class"]
+        before = last.get(pool, g["rating"])
+        last[pool] = g["rating"]
+        delta = g["rating"] - before
+        opp = g["opp_rating"] + delta if g["opp_rating"] and abs(delta) < 60 else g["opp_rating"]
+        out.append({**g, "rating": before, "opp_rating": opp, "rating_after": g["rating"]})
+    return out
+
+
+def first_move(game, color):
+    """SAN of the player's first move ('1.e4', '1...d6'); only pawns and knights can move first."""
+    moves = game["moves"].split()
+    index = 0 if color == "white" else 1
+    if len(moves) <= index:
+        return None
+    uci = moves[index]
+    san = ("N" if uci[:2] in ("b1", "g1", "b8", "g8") else "") + uci[2:4]
+    return f"1.{san}" if color == "white" else f"1...{san}"
+
+
+# --- Per-game summaries -----------------------------------------------------
 
 def summarize_moves(game):
     """Per-game aggregation of the player's own moves (computed once, reused by every view)."""
@@ -91,6 +211,8 @@ def _rate(counts, key):
     return round(100 * counts[key] / counts["moves"], 2) if counts["moves"] else None
 
 
+# --- View sections ----------------------------------------------------------
+
 def _phase_stats(summaries):
     result = {}
     for p in PHASES:
@@ -131,7 +253,7 @@ def _openings(games, summaries_by_id, color, limit=15):
     groups = defaultdict(list)
     for g in games:
         if g["color"] == color:
-            groups[g["family"] or "Unknown"].append(g)
+            groups[g["family"]].append(g)
     rows = []
     for family, gs in groups.items():
         row = {"family": family, **_wdl(gs)}
@@ -143,17 +265,37 @@ def _openings(games, summaries_by_id, color, limit=15):
     return rows[:limit]
 
 
-def _rating_series(games):
+def _rating_series(games, provisional):
     series = defaultdict(dict)
     for g in sorted(games, key=lambda g: g["end_time"]):
-        if g["rated"] and g["rating"]:
+        if g["rated"] and g["rating"] and g["id"] not in provisional:
             day = g["end_time"] // 86400 * 86400
-            series[(g["source"], g["time_class"])][day] = g["rating"]
+            series[(g["source"], g["time_class"])][day] = g.get("rating_after", g["rating"])
     return [
-        {"label": f"{SOURCE_LABELS[src]} {tc}", "source": src, "time_class": tc, "points": sorted(pts.items())}
+        {"source": src, "time_class": tc, "points": sorted(pts.items())}
         for (src, tc), pts in sorted(series.items())
         if len(pts) >= 2
     ]
+
+
+def _rating_by_color(games):
+    """Current rating and performance rating as White / Black, per rating pool."""
+    pools = defaultdict(list)
+    for g in games:
+        if g["rated"] and g["rating"]:
+            pools[(g["source"], g["time_class"])].append(g)
+    rows = []
+    for (src, tc), gs in sorted(pools.items(), key=lambda kv: -len(kv[1])):
+        if len(gs) < MIN_FILTER_GAMES:
+            continue
+        gs.sort(key=lambda g: g["end_time"])
+        row = {"source": src, "time_class": tc, "games": len(gs), "current": gs[-1].get("rating_after", gs[-1]["rating"]),
+               "overall": performance_rating(gs)}
+        for color in ("white", "black"):
+            cg = [g for g in gs if g["color"] == color]
+            row[color] = {"games": len(cg), "performance": performance_rating(cg), **_wdl(cg)}
+        rows.append(row)
+    return rows
 
 
 def _monthly(games, tz):
@@ -163,16 +305,49 @@ def _monthly(games, tz):
     return [{"month": m, **_wdl(gs)} for m, gs in sorted(months.items())]
 
 
+def _repertoire(games, tz, color, order):
+    """First move per month for one colour; moves outside `order` are grouped as 'Other'."""
+    shown = set(order)
+    months = defaultdict(lambda: defaultdict(list))
+    totals = defaultdict(list)
+    for g in games:
+        if g["color"] != color:
+            continue
+        move = first_move(g, color)
+        if move is None:
+            continue
+        label = move if move in shown else "Other"
+        months[datetime.fromtimestamp(g["end_time"], tz).strftime("%Y-%m")][label].append(g)
+        totals[label].append(g)
+    moves = [m for m in order + ["Other"] if m in totals]
+    return {
+        "moves": moves,
+        "months": [
+            {"month": m, "counts": {k: len(v) for k, v in by_move.items()},
+             "scores": {k: score(sum(g["result"] == "win" for g in v), sum(g["result"] == "draw" for g in v), len(v))
+                        for k, v in by_move.items()}}
+            for m, by_move in sorted(months.items())
+        ],
+        "totals": [
+            {"move": m, **_wdl(totals[m]), "performance": performance_rating(totals[m]),
+             "first": datetime.fromtimestamp(min(g["end_time"] for g in totals[m]), tz).strftime("%Y-%m-%d"),
+             "last": datetime.fromtimestamp(max(g["end_time"] for g in totals[m]), tz).strftime("%Y-%m-%d")}
+            for m in moves
+        ],
+    }
+
+
 def _opponents(games):
     rows = []
     for lo, hi, label in RATING_BUCKETS:
         gs = [
             g for g in games
-            if g["rating"] and g["opp_rating"]
+            if g["rated"] and g["rating"] and g["opp_rating"]
             and (lo is None or g["opp_rating"] - g["rating"] >= lo)
             and (hi is None or g["opp_rating"] - g["rating"] < hi)
         ]
-        rows.append({"label": label, **_wdl(gs)})
+        expected = _mean([100 * expected_score(g["rating"], g["opp_rating"]) for g in gs])
+        rows.append({"label": label, **_wdl(gs), "expected": expected})
     return rows
 
 
@@ -249,6 +424,38 @@ def _blunders(games, tz, limit=20):
     return rows[:limit]
 
 
+# --- Insights ---------------------------------------------------------------
+
+def _z(score_pct, ref_pct, n):
+    """How many standard errors an opening's score sits from the reference score."""
+    p = min(0.99, max(0.01, ref_pct / 100))
+    return (score_pct - ref_pct) / (100 * math.sqrt(p * (1 - p) / n))
+
+
+def _pool_name(row):
+    return f"{SOURCE_LABELS[row['source']]} {TC_LABELS[row['time_class']]}"
+
+
+def _repertoire_switch(rep):
+    """(old move, new move, month) if the dominant first move changed and stayed changed."""
+    dominant = []
+    for m in rep["months"]:
+        total = sum(m["counts"].values())
+        if total < MIN_FILTER_GAMES:
+            continue
+        move, n = max(m["counts"].items(), key=lambda kv: kv[1])
+        if n / total > 0.5 and move != "Other":
+            dominant.append((m["month"], move))
+    for i in range(len(dominant) - 1, 0, -1):
+        (_, prev), (month, cur) = dominant[i - 1], dominant[i]
+        if prev != cur:
+            # Only report a switch that is still the current choice.
+            if all(mv == cur for _, mv in dominant[i:]) and len(dominant) - i >= 2:
+                return prev, cur, month
+            return None
+    return None
+
+
 def insights(view):
     """Plain-language weaknesses/strengths, most important first."""
     out = []
@@ -256,27 +463,53 @@ def insights(view):
     if s["games"] < 20:
         return out
 
-    # Colour imbalance.
-    w, b = s["by_color"]["white"], s["by_color"]["black"]
-    if w["games"] >= 20 and b["games"] >= 20 and abs(w["score"] - b["score"]) >= 8:
-        weak = "black" if w["score"] > b["score"] else "white"
-        out.append(("weak", f"You score {w['score']:.0f}% with White but {b['score']:.0f}% with Black: "
-                            f"your {COLOR_NAMES[weak]} repertoire needs work."))
+    # Colour imbalance, measured as performance rating in the main rating pool.
+    pools = [r for r in view["rating_by_color"] if r["white"]["games"] >= 100 and r["black"]["games"] >= 100]
+    if pools:
+        r = pools[0]
+        w, b = r["white"]["performance"], r["black"]["performance"]
+        if w and b and abs(w - b) >= 50:
+            weak = "black" if w > b else "white"
+            out.append(("weak", f"On {_pool_name(r)} you perform at {w} as White and {b} as Black "
+                                f"(current rating {r['current']}): your {COLOR_NAMES[weak]} repertoire costs you points."))
 
-    # Openings clearly below the colour average.
+    # Repertoire switch.
     for color in ("white", "black"):
-        ref = s["by_color"][color]["score"]
-        min_games = max(6, s["by_color"][color]["games"] // 30)
-        rows = [r for r in view["openings"][color] if r["games"] >= min_games and r["family"] != "Unknown"]
-        for r in sorted(rows, key=lambda r: r["score"])[:2]:
-            if ref is not None and r["score"] <= ref - 10:
-                out.append(("weak", f"As {COLOR_NAMES[color]}, the {r['family']} is not working for you: {r['score']:.0f}% "
-                                    f"over {r['games']} games (your average: {ref:.0f}%)."))
-        best = sorted(rows, key=lambda r: -r["score"])[:1]
-        for r in best:
-            if ref is not None and r["score"] >= ref + 10:
-                out.append(("strong", f"As {COLOR_NAMES[color]}, the {r['family']} is your weapon: {r['score']:.0f}% "
-                                      f"over {r['games']} games."))
+        switch = _repertoire_switch(view["repertoire"][color])
+        if switch:
+            old, new, month = switch
+            totals = {t["move"]: t for t in view["repertoire"][color]["totals"]}
+            o, n = totals.get(old), totals.get(new)
+            if o and n and o["performance"] and n["performance"]:
+                verdict = "better" if n["performance"] > o["performance"] + 25 else \
+                          "worse" if n["performance"] < o["performance"] - 25 else "about the same"
+                caveat = " Several sites are mixed here: filter on one site for a fair comparison." \
+                    if len(s["sources"]) > 1 else ""
+                out.append(("info", f"As {COLOR_NAMES[color]} you switched from {old} to {new} around {month}. "
+                                    f"Performance: {n['performance']} with {new} ({n['games']} games) vs "
+                                    f"{o['performance']} with {old} ({o['games']} games), {verdict}.{caveat}"))
+
+    # Openings whose score is significantly below/above the rest of that colour's games.
+    for color in ("white", "black"):
+        c = s["by_color"][color]
+        weak_rows, strong_rows = [], []
+        for r in view["openings"][color]:
+            rest = c["games"] - r["games"]
+            if r["games"] < 30 or rest < 30 or r["family"] == "Unknown":
+                continue
+            rest_points = c["score"] * c["games"] / 100 - r["score"] * r["games"] / 100
+            ref = 100 * rest_points / rest
+            z = _z(r["score"], ref, r["games"])
+            if z <= -2.5 and r["score"] <= ref - 4:
+                weak_rows.append((z, r, ref))
+            elif z >= 2.5 and r["score"] >= ref + 4:
+                strong_rows.append((-z, r, ref))
+        for _, r, ref in sorted(weak_rows, key=lambda x: x[0])[:2]:
+            out.append(("weak", f"As {COLOR_NAMES[color]}, the {r['family']} is not working for you: {r['score']:.0f}% "
+                                f"over {r['games']} games, vs {ref:.0f}% in your other games."))
+        for _, r, ref in sorted(strong_rows, key=lambda x: x[0])[:1]:
+            out.append(("strong", f"As {COLOR_NAMES[color]}, the {r['family']} is your weapon: {r['score']:.0f}% "
+                                  f"over {r['games']} games, vs {ref:.0f}% in your other games."))
 
     # Phase with the highest blunder rate.
     phases = {p: v for p, v in view["phases"].items() if v["moves"] >= 150 and v["blunder"] is not None}
@@ -286,7 +519,7 @@ def insights(view):
         if phases[worst]["blunder"] > 0 and phases[worst]["blunder"] >= 1.3 * max(others):
             out.append(("weak", f"You blunder most in {PHASE_NAMES[worst]}: "
                                 f"{phases[worst]['blunder']:.1f} blunders per 100 moves "
-                                f"(accuracy {phases[worst]['accuracy']:.0f}%)."))
+                                f"(move accuracy {phases[worst]['accuracy']:.0f}%)."))
 
     # Time management.
     t = view["time"]
@@ -332,7 +565,9 @@ def insights(view):
     return [{"level": lvl, "text": txt} for lvl, txt in sorted(out, key=lambda x: order[x[0]])]
 
 
-def build_view(games, summaries_by_id, tz):
+# --- Report -----------------------------------------------------------------
+
+def build_view(games, summaries_by_id, tz, ctx):
     summaries = [summaries_by_id[g["id"]] for g in games if g["id"] in summaries_by_id]
     by_color = {}
     for color in ("white", "black"):
@@ -346,13 +581,16 @@ def build_view(games, summaries_by_id, tz):
         "summary": {
             **_wdl(games),
             "analysed": len(summaries),
+            "sources": sorted({g["source"] for g in games}),
             "accuracy": _mean(s["accuracy"] for s in summaries),
             "by_color": by_color,
             "first": datetime.fromtimestamp(min(g["end_time"] for g in games), tz).strftime("%Y-%m-%d"),
             "last": datetime.fromtimestamp(max(g["end_time"] for g in games), tz).strftime("%Y-%m-%d"),
         },
-        "rating": _rating_series(games),
+        "rating": _rating_series(games, ctx["provisional"]),
+        "rating_by_color": _rating_by_color(games),
         "monthly": _monthly(games, tz),
+        "repertoire": {c: _repertoire(games, tz, c, ctx["move_order"][c]) for c in ("white", "black")},
         "openings": {c: _openings(games, summaries_by_id, c) for c in ("white", "black")},
         "phases": _phase_stats(summaries),
         "time": _time_stats(games, summaries),
@@ -367,30 +605,64 @@ def build_view(games, summaries_by_id, tz):
     return view
 
 
-def build_report(games, players, tz_name="UTC"):
+def _provisional_ids(games):
+    """Ids of the first rated games of each rating pool (source, time class)."""
+    pools = defaultdict(list)
+    for g in games:
+        if g["rated"]:
+            pools[(g["source"], g["time_class"])].append(g)
+    ids = set()
+    for gs in pools.values():
+        gs.sort(key=lambda g: g["end_time"])
+        ids.update(g["id"] for g in gs[:PROVISIONAL_GAMES])
+    return ids
+
+
+def _move_order(games):
+    """Most played first moves per colour, in a fixed order shared by every view (stable chart colours)."""
+    order = {}
+    for color in ("white", "black"):
+        counts = Counter(first_move(g, color) for g in games if g["color"] == color)
+        counts.pop(None, None)
+        order[color] = [m for m, _ in counts.most_common(REPERTOIRE_MOVES)]
+    return order
+
+
+def build_report(games, players, tz_name="UTC", recent_games=RECENT_GAMES):
     tz = ZoneInfo(tz_name)
-    games = [g for g in games if g["time_class"] in TIME_CLASSES]
+    games = pre_game_ratings(normalize_openings([g for g in games if g["time_class"] in TIME_CLASSES]))
     summaries_by_id = {}
     for g in games:
         s = summarize_moves(g)
         if s is not None:
             summaries_by_id[g["id"]] = s
 
+    sources = [s for s in SOURCES if sum(g["source"] == s for g in games) >= MIN_FILTER_GAMES]
+    time_classes = [tc for tc in TIME_CLASSES if sum(g["time_class"] == tc for g in games) >= MIN_FILTER_GAMES]
+    ctx = {"provisional": _provisional_ids(games), "move_order": _move_order(games)}
+
     views = {}
-    for src in ("all",) + SOURCES:
-        for tc in ("all",) + TIME_CLASSES:
-            subset = [
-                g for g in games
-                if (src == "all" or g["source"] == src) and (tc == "all" or g["time_class"] == tc)
-            ]
-            if subset:
-                views[f"{src}-{tc}"] = build_view(subset, summaries_by_id, tz)
+    for src in ("all",) + tuple(sources):
+        for tc in ("all",) + tuple(time_classes):
+            subset = sorted(
+                (g for g in games
+                 if (src == "all" or g["source"] == src) and (tc == "all" or g["time_class"] == tc)),
+                key=lambda g: g["end_time"],
+            )
+            if not subset:
+                continue
+            views[f"{src}-{tc}-all"] = build_view(subset, summaries_by_id, tz, ctx)
+            # The site falls back to the "all" view when there are no more games than the period holds.
+            if len(subset) > recent_games:
+                views[f"{src}-{tc}-recent"] = build_view(subset[-recent_games:], summaries_by_id, tz, ctx)
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "timezone": tz_name,
         "players": players,
-        "sources": [s for s in SOURCES if any(g["source"] == s for g in games)],
-        "time_classes": [tc for tc in TIME_CLASSES if any(g["time_class"] == tc for g in games)],
+        "recent_games": recent_games,
+        "sources": sources,
+        "time_classes": time_classes,
+        "move_order": ctx["move_order"],
         "views": views,
     }

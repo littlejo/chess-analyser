@@ -105,3 +105,7 @@ def test_lichess_misaligned_evals_are_ignored():
         "pgn": PGN, "analysis": [{"eval": 30}],
     }
     assert lichess.normalize(raw, "bob")["analysis"] is None
+
+
+def test_chesscom_opening_url_with_black_move_suffix():
+    assert chesscom.opening_from_url("https://www.chess.com/openings/Pirc-Defense...4.f4-Bg7") == "Pirc Defense"

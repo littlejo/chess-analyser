@@ -1,6 +1,8 @@
 import random
 
-from chess_analyser.stats import build_report
+from chess_analyser.stats import (
+    build_report, clean_opening, first_move, normalize_openings, performance_rating, pre_game_ratings,
+)
 
 
 def make_game(i, rng):
@@ -45,12 +47,12 @@ def test_build_report_views_and_shapes():
     games = [make_game(i, rng) for i in range(300)]
     report = build_report(games, {"lichess": "me"}, tz_name="Europe/Paris")
 
-    assert "all-all" in report["views"]
-    assert "lichess-blitz" in report["views"]
-    assert "chesscom-daily" not in report["views"]
+    assert "all-all-all" in report["views"]
+    assert "lichess-blitz-all" in report["views"]
+    assert "chesscom-daily-all" not in report["views"]
     assert report["sources"] == ["chesscom", "lichess"]
 
-    v = report["views"]["all-all"]
+    v = report["views"]["all-all-all"]
     s = v["summary"]
     assert s["games"] == 300
     assert s["wins"] + s["draws"] + s["losses"] == 300
@@ -74,5 +76,80 @@ def test_no_phase_insight_without_blunders():
     for g in games:
         if g["analysis"]:
             g["analysis"]["evals"] = [20] * len(g["analysis"]["evals"])
-    v = build_report(games, {}, tz_name="UTC")["views"]["all-all"]
+    v = build_report(games, {}, tz_name="UTC")["views"]["all-all-all"]
     assert not any("blunder most" in i["text"] for i in v["insights"])
+
+
+def test_recent_period_view():
+    rng = random.Random(1)
+    games = [make_game(i, rng) for i in range(300)]
+    report = build_report(games, {}, tz_name="UTC", recent_games=100)
+    assert report["views"]["all-all-recent"]["summary"]["games"] == 100
+    # Fewer games than the period: no separate view, the site falls back to "all".
+    assert report["views"]["chesscom-rapid-all"]["summary"]["games"] < 100
+    assert "chesscom-rapid-recent" not in report["views"]
+
+
+def test_opening_names_are_merged_and_cleaned():
+    games = [
+        {"opening": "Caro-Kann Defense: Advance Variation"},
+        {"opening": "Caro Kann Defense: Advance Variation"},
+        {"opening": "Kings Indian Defense"},
+        {"opening": "King's Indian Defense: Normal Variation"},
+        {"opening": "Pirc Defense...4.f4 Bg7"},
+        {"opening": None},
+    ]
+    out = normalize_openings(games)
+    assert [g["family"] for g in out] == [
+        "Caro-Kann Defense", "Caro-Kann Defense", "King's Indian Defense", "King's Indian Defense", "Pirc Defense", "Unknown",
+    ]
+    assert out[4]["opening"] == "Pirc Defense"
+    assert clean_opening("Reti Opening: Nimzo Larsen Variation...4.e3 O O") == "Reti Opening: Nimzo Larsen Variation"
+
+
+def test_performance_rating():
+    even = [{"opp_rating": 1500, "result": r} for r in ["win", "loss"] * 10]
+    assert performance_rating(even) == 1500
+    strong = [{"opp_rating": 1500, "result": r} for r in ["win", "win", "win", "loss"] * 5]
+    assert 1680 <= performance_rating(strong) <= 1720  # 75% -> about +191
+    assert performance_rating(even[:4]) is None
+
+
+def test_first_move_san():
+    g = {"moves": "c2c4 g8f6 b1c3"}
+    assert first_move(g, "white") == "1.c4"
+    assert first_move(g, "black") == "1...Nf6"
+    assert first_move({"moves": "e2e4"}, "black") is None
+
+
+def test_repertoire_switch_is_reported():
+    rng = random.Random(3)
+    games = [make_game(i, rng) for i in range(600)]
+    for i, g in enumerate(games):
+        g["end_time"] = 1_700_000_000 + i * 43200  # two games a day over ~10 months
+        g["moves"] = f"{'e2e4' if i >= 300 else 'c2c4'} d7d6"
+    v = build_report(games, {}, tz_name="UTC")["views"]["all-all-all"]
+    assert [t["move"] for t in v["repertoire"]["white"]["totals"]][:2] in (["1.c4", "1.e4"], ["1.e4", "1.c4"])
+    assert any("switched from 1.c4 to 1.e4" in i["text"] for i in v["insights"])
+
+
+def test_rating_buckets_and_expected_score():
+    rng = random.Random(1)
+    v = build_report([make_game(i, rng) for i in range(300)], {}, tz_name="UTC")["views"]["all-all-all"]
+    labels = [r["label"] for r in v["opponents"]]
+    assert labels[0] == "< -150" and labels[-1] == "> +150" and "-25..0" in labels and "0..+25" in labels
+    assert all(r["expected"] is None or 0 < r["expected"] < 100 for r in v["opponents"])
+
+
+def test_chesscom_post_game_ratings_become_pre_game():
+    base = {"source": "chesscom", "time_class": "blitz", "rated": True}
+    games = [
+        {**base, "id": "a", "end_time": 1, "rating": 1500, "opp_rating": 1500, "result": "win"},
+        {**base, "id": "b", "end_time": 2, "rating": 1508, "opp_rating": 1492, "result": "win"},
+        {**base, "id": "c", "end_time": 3, "rating": 1500, "opp_rating": 1530, "result": "loss"},
+        {**base, "source": "lichess", "id": "d", "end_time": 4, "rating": 1600, "opp_rating": 1600, "result": "win"},
+    ]
+    out = {g["id"]: g for g in pre_game_ratings(games)}
+    assert (out["b"]["rating"], out["b"]["opp_rating"], out["b"]["rating_after"]) == (1500, 1500, 1508)
+    assert (out["c"]["rating"], out["c"]["opp_rating"]) == (1508, 1522)
+    assert out["d"]["rating"] == 1600 and "rating_after" not in out["d"]

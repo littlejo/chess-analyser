@@ -21,6 +21,9 @@
       <label>Time control
         <select id="f-tc"></select>
       </label>
+      <label>Period
+        <select id="f-period"></select>
+      </label>
     </div>
   </header>
 
@@ -35,29 +38,28 @@
     <section class="grid-2">
       <div class="card">
         <h2>Rating history</h2>
-        <p class="muted small">Last rating of each day, rated games only.</p>
+        <p class="muted small">Last rating of each day, rated games only, leaving out the first 20 games of each pool (provisional rating).</p>
         <div class="chart"><canvas id="c-rating"></canvas></div>
       </div>
       <div class="card">
-        <h2>Results per month</h2>
-        <div class="chart"><canvas id="c-monthly"></canvas></div>
+        <h2>Rating by colour</h2>
+        <p class="muted small">Performance: the rating your results against these opponents correspond to (Elo). White and Black show what you would be rated if you always played that colour. Pick “Last 1000 games” for your current level.</p>
+        <div class="table-wrap"><table class="data" id="t-rating-color"></table></div>
       </div>
     </section>
 
     <section class="grid-2">
       <div class="card">
-        <h2>Errors by game phase</h2>
-        <p class="muted small">Per 100 of your moves, according to Stockfish.</p>
-        <div class="chart"><canvas id="c-phases"></canvas></div>
-        <div class="table-wrap"><table class="data compact" id="t-phases"></table></div>
+        <h2>Repertoire as White</h2>
+        <p class="muted small">Your first move, per month.</p>
+        <div class="chart"><canvas id="c-rep-white"></canvas></div>
+        <div class="table-wrap"><table class="data compact" id="t-rep-white"></table></div>
       </div>
       <div class="card">
-        <h2>Time management</h2>
-        <div class="mini-tiles" id="time-tiles"></div>
-        <h3>How you lose</h3>
-        <div id="losses-by"></div>
-        <h3>How you win</h3>
-        <div id="wins-by"></div>
+        <h2>Repertoire as Black</h2>
+        <p class="muted small">Your first reply, per month.</p>
+        <div class="chart"><canvas id="c-rep-black"></canvas></div>
+        <div class="table-wrap"><table class="data compact" id="t-rep-black"></table></div>
       </div>
     </section>
 
@@ -74,18 +76,39 @@
 
     <section class="grid-2">
       <div class="card">
+        <h2>Errors by game phase</h2>
+        <p class="muted small">Per 100 of your moves, according to Stockfish. Move accuracy is the plain average over moves; it runs higher than game accuracy, which weights the critical moments.</p>
+        <div class="chart"><canvas id="c-phases"></canvas></div>
+        <div class="table-wrap"><table class="data compact" id="t-phases"></table></div>
+      </div>
+      <div class="card">
+        <h2>Time management</h2>
+        <div class="mini-tiles" id="time-tiles"></div>
+        <h3>How you lose</h3>
+        <div id="losses-by"></div>
+        <h3>How you win</h3>
+        <div id="wins-by"></div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>Results per month</h2>
+        <div class="chart"><canvas id="c-monthly"></canvas></div>
+      </div>
+      <div class="card">
         <h2>Score by rating difference</h2>
-        <p class="muted small">Opponent's rating minus yours.</p>
+        <p class="muted small">Opponent's rating minus yours before the game, rated games only. The line is the score Elo predicts.</p>
         <div class="chart"><canvas id="c-opponents"></canvas></div>
       </div>
+    </section>
+
+    <section class="grid-2">
       <div class="card">
         <h2>Score by time of day</h2>
         <p class="muted small" id="tz-note"></p>
         <div class="chart"><canvas id="c-hours"></canvas></div>
       </div>
-    </section>
-
-    <section class="grid-2">
       <div class="card">
         <h2>Converting advantages</h2>
         <p class="muted small">A position counts as “winning” from 80% win chance according to Stockfish (after move 5).</p>
@@ -93,10 +116,11 @@
         <h3>After a game</h3>
         <div class="mini-tiles" id="after"></div>
       </div>
-      <div class="card">
-        <h2>Latest blunders</h2>
-        <div class="table-wrap"><table class="data" id="t-blunders"></table></div>
-      </div>
+    </section>
+
+    <section class="card">
+      <h2>Latest blunders</h2>
+      <div class="table-wrap"><table class="data" id="t-blunders"></table></div>
     </section>
 
     <section class="card">

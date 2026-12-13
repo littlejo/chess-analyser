@@ -23,11 +23,9 @@ def opening_from_url(eco_url):
     if not eco_url:
         return None
     slug = eco_url.rstrip("/").rsplit("/", 1)[-1]
-    words = []
-    for token in slug.split("-"):
-        if re.match(r"^\d+\.", token):
-            break
-        words.append(token)
+    # Drop the move sequence: '...-2.Nc3' or 'Pirc-Defense...4.f4-Bg7'.
+    slug = re.split(r"\.\.\.|-\d+\.", slug)[0]
+    words = [w for w in slug.split("-") if w]
     # Put a colon after the family name so it groups like lichess names do.
     for i, word in enumerate(words):
         if word in FAMILY_WORDS and i < len(words) - 1:

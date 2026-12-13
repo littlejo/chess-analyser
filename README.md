@@ -9,12 +9,16 @@ The site shows:
 - automatically detected **things to work on**: openings that don't work for
   you, the game phase where you blunder most, blunders in time trouble, losses
   on time, thrown advantages, tilt after a loss, times of day when you play worse;
-- rating history per site and time control;
+- rating history per site and time control, and **rating by colour**: the
+  performance rating your results as White and as Black correspond to;
+- **repertoire over time**: your first move as White and first reply as Black,
+  month by month, with automatic detection of a repertoire switch;
 - results per month, per opening (White / Black), per rating difference, per hour;
 - errors per phase (opening / middlegame / endgame), time management, conversion;
 - latest blunders (move played and best move), latest games.
 
-Everything can be filtered by site and time control.
+Everything can be filtered by site, time control and period (all games or
+the last 1000 games).
 
 ## Setting it up on GitHub
 
@@ -65,6 +69,7 @@ The steps can also be run separately:
 | `chess-analyser analyse [--depth 14] [--max-minutes N] [--workers N]` | analyse games not analysed yet with Stockfish |
 | `chess-analyser site [--out site] [--tz Europe/Paris]` | generate the static site |
 | `chess-analyser update ...` | all three in a row |
+| `chess-analyser demo [--out site]` | build the site from fake games, to work on the interface |
 | `chess-analyser plan` / `analyse --shard I/N --export F` / `merge F...` | split the analysis across parallel jobs (used by the workflow) |
 
 Usernames can also come from the `CHESSCOM_USERNAME` and `LICHESS_USERNAME`
@@ -82,7 +87,9 @@ environment variables.
 - `metrics.py`: lichess formulas (win%, per-move and per-game accuracy,
   inaccuracy / mistake / blunder thresholds = a drop of 5 / 10 / 15 win% points).
 - `stats.py`: aggregations and weakness detection, precomputed for every
-  filter combination.
+  filter combination. It also merges opening names spelled differently by the
+  two sites, and rebuilds pre-game ratings for chess.com, which exports
+  post-game ones.
 - `site_assets/`: the page (HTML/CSS/JS + Chart.js), which reads `data.json`.
 
 Tests: `pytest`.
