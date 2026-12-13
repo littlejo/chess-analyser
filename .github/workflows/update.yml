@@ -59,7 +59,7 @@ jobs:
         id: plan
         run: chess-analyser plan --games-per-shard 800 --max-shards "${{ inputs.max_shards || vars.MAX_SHARDS || '16' }}" | tee -a "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: games
           path: data
@@ -84,7 +84,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q stockfish
           pip install .
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: games
           path: data
@@ -97,7 +97,7 @@ jobs:
           --max-minutes "${{ inputs.max_minutes || vars.MAX_MINUTES || '45' }}"
           --export "analyses-${{ matrix.shard }}.jsonl"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: analyses-${{ matrix.shard }}
           path: analyses-${{ matrix.shard }}.jsonl
@@ -120,11 +120,11 @@ jobs:
           cache: pip
       - run: pip install .
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: games
           path: data
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: analyses-*
           path: analyses
