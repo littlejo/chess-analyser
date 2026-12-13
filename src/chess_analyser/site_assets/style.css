@@ -151,6 +151,7 @@ table.data.compact { margin-top: 12px; }
 .hbar .n { text-align: right; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 
 .empty { color: var(--muted); font-style: italic; }
+.small-cell { font-size: 0.78rem; }
 .demo-badge {
   display: inline-block; font-size: 0.72rem; font-weight: 600; padding: 1px 8px; margin-right: 6px;
   border-radius: 999px; border: 1px solid currentColor; color: var(--series-2);

@@ -1,7 +1,10 @@
 import random
 
+from zoneinfo import ZoneInfo
+
 from chess_analyser.stats import (
-    build_report, clean_opening, first_move, normalize_openings, performance_rating, pre_game_ratings,
+    _extremes, _switch_analysis, build_report, clean_opening, first_move, normalize_openings, performance_rating,
+    pre_game_ratings, rolling_performance,
 )
 
 
@@ -153,3 +156,40 @@ def test_chesscom_post_game_ratings_become_pre_game():
     assert (out["b"]["rating"], out["b"]["opp_rating"], out["b"]["rating_after"]) == (1500, 1500, 1508)
     assert (out["c"]["rating"], out["c"]["opp_rating"]) == (1508, 1522)
     assert out["d"]["rating"] == 1600 and "rating_after" not in out["d"]
+
+
+def _rated_game(i, result, opp, rating=1500, color="white", first="e2e4"):
+    return {"id": f"g{i}", "source": "lichess", "time_class": "blitz", "rated": True, "end_time": 1_700_000_000 + i * 3600,
+            "rating": rating, "opp_rating": opp, "result": result, "color": color, "moves": f"{first} e7e5",
+            "opp_name": f"o{i}", "termination": "resign", "family": "X", "url": f"u{i}"}
+
+
+def test_rolling_performance_tracks_recent_results():
+    games = [_rated_game(i, "win" if i % 2 else "loss", 1500) for i in range(300)]
+    games += [_rated_game(300 + i, "win" if i % 4 else "loss", 1500) for i in range(200)]
+    curve = rolling_performance(games, window=200)[("lichess", "blitz")]
+    assert abs(curve[0][1] - 1500) <= 5  # 50% against 1500
+    assert 1680 <= curve[-1][1] <= 1710  # 75% against 1500
+
+
+def test_extremes_pick_best_win_and_worst_loss():
+    games = [_rated_game(i, "win", 1400 + i) for i in range(30)] + [_rated_game(30 + i, "loss", 1600 - i) for i in range(30)]
+    row = _extremes(games, ZoneInfo("UTC"), provisional={"g29"})[0]
+    assert row["best_win"]["opp_rating"] == 1428  # g29 (1429) is provisional
+    assert row["worst_loss"]["opp_rating"] == 1571
+
+
+def test_switch_is_measured_against_the_other_colour():
+    games = []
+    for i in range(400):
+        # Both colours go from 50% to 75% after game 200: the switch itself is worth ~0.
+        k = i // 2  # index among this colour's games
+        win = k % 4 != 0 if i >= 200 else k % 2 == 0
+        g = _rated_game(i, "win" if win else "loss", 1500, color="white" if i % 2 else "black",
+                        first="e2e4" if i >= 200 else "c2c4")
+        g["end_time"] = 1_700_000_000 + i * 43200  # two games a day over ~7 months
+        games.append(g)
+    sw = _switch_analysis(games, "white")
+    assert (sw["old"], sw["new"]) == ("1.c4", "1.e4")
+    assert sw["new_perf"] - sw["old_perf"] > 100
+    assert abs((sw["new_perf"] - sw["old_perf"]) - (sw["other_new"] - sw["other_old"])) < 60

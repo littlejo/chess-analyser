@@ -91,13 +91,22 @@ function renderRating(v) {
   drawChart("c-rating", {
     type: "line",
     data: {
-      datasets: series.map((s) => {
+      datasets: series.flatMap((s) => {
         const color = cssVar(`--series-${(keys.indexOf(`${s.source}-${s.time_class}`) % 8) + 1}`);
-        return {
-          label: `${SOURCE_LABELS[s.source]} ${TC_LABELS[s.time_class].toLowerCase()}`,
+        const name = `${SOURCE_LABELS[s.source]} ${TC_LABELS[s.time_class].toLowerCase()}`;
+        const sets = [{
+          label: name,
           data: s.points.map(([t, r]) => ({ x: t * 1000, y: r })),
-          borderColor: color, backgroundColor: color, pointRadius: 0, pointHoverRadius: 4, tension: 0.2,
-        };
+          borderColor: color, backgroundColor: color, borderWidth: 1.5, pointRadius: 0, pointHoverRadius: 4, tension: 0.2,
+        }];
+        if (s.rolling.length) {
+          sets.push({
+            label: `${name}, performance (${DATA.rolling_games} games)`,
+            data: s.rolling.map(([t, r]) => ({ x: t * 1000, y: r })),
+            borderColor: color, backgroundColor: color, borderWidth: 2.5, borderDash: [6, 4], pointRadius: 0, pointHoverRadius: 4, tension: 0.3,
+          });
+        }
+        return sets;
       }),
     },
     options: {
@@ -107,7 +116,7 @@ function renderRating(v) {
         ticks: { callback: (t) => fmt.format(new Date(t)), maxTicksLimit: 8 },
       }),
       plugins: {
-        legend: { display: series.length > 1, position: "bottom" },
+        legend: { position: "bottom" },
         tooltip: { callbacks: { title: (items) => new Date(items[0].parsed.x).toLocaleDateString() } },
       },
     },
@@ -261,6 +270,33 @@ function renderRatingByColor(v) {
     : `<tr><td class="empty">Not enough rated games.</td></tr>`;
 }
 
+function gameLink(g, text) {
+  return `<a href="${esc(g.url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+}
+
+function renderExtremes(v) {
+  const cell = (g) => g
+    ? `${gameLink(g, `${g.opp_name} (${g.opp_rating})`)}<br><span class="muted small-cell">${esc(g.date)} · you ${g.rating} · ` +
+      `<span class="dot ${g.color}"></span> · ${esc(g.opening)} · ${TERMINATION_LABELS[g.termination] || ""}</span>`
+    : "–";
+  $("t-extremes").innerHTML = v.extremes.length
+    ? `<tr><th>Pool</th><th>Best win</th><th>Worst loss</th></tr>` +
+      v.extremes.map((r) => `<tr><td>${SOURCE_LABELS[r.source]} ${TC_LABELS[r.time_class].toLowerCase()}</td>` +
+        `<td>${cell(r.best_win)}</td><td>${cell(r.worst_loss)}</td></tr>`).join("")
+    : `<tr><td class="empty">Not enough rated games.</td></tr>`;
+}
+
+function renderByTimeClass(v) {
+  const rows = v.by_time_class;
+  $("t-tc").innerHTML = rows.length
+    ? `<tr><th>Time control</th><th class="num">Games</th><th>W / D / L</th><th class="num">Game accuracy</th>` +
+      `<th class="num">Blunders / 100 moves</th><th class="num">Advantages thrown</th><th class="num">Losses on time</th></tr>` +
+      rows.map((r) => `<tr><td>${TC_LABELS[r.time_class]}</td><td class="num">${r.games}</td><td>${wdlBar(r)}</td>` +
+        `<td class="num">${pct(r.accuracy, 1)}</td><td class="num">${num(r.blunder, 2)}</td>` +
+        `<td class="num">${pct(r.thrown)}</td><td class="num">${pct(r.timeouts)}</td></tr>`).join("")
+    : `<tr><td class="empty">No games.</td></tr>`;
+}
+
 function moveColor(color, move) {
   const i = DATA.move_order[color].indexOf(move);
   return i < 0 ? cssVar("--draw") : cssVar(`--series-${(i % 8) + 1}`);
@@ -370,6 +406,8 @@ function render() {
   renderInsights(v);
   renderRating(v);
   renderRatingByColor(v);
+  renderExtremes(v);
+  renderByTimeClass(v);
   renderRepertoire(v);
   renderMonthly(v);
   renderPhases(v);

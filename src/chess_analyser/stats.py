@@ -21,6 +21,8 @@ WINNING = 80.0  # win% from which a position counts as "winning"
 RECENT_GAMES = 1000  # size of the "recent" period
 MIN_FILTER_GAMES = 20  # sources / time classes with fewer games get no filter entry
 PROVISIONAL_GAMES = 20  # first rated games of each rating pool, left out of the rating chart
+ROLLING_GAMES = 200  # window of the rolling performance curve
+MIN_MOVE_GAMES = 30  # games needed before a first move gets a performance comparison
 REPERTOIRE_MOVES = 5  # first moves shown individually in the repertoire chart, the rest is "Other"
 DAY_PARTS = [(0, 6, "at night"), (6, 12, "in the morning"), (12, 18, "in the afternoon"), (18, 24, "in the evening")]
 PHASE_NAMES = {"opening": "the opening", "middlegame": "the middlegame", "endgame": "the endgame"}
@@ -83,6 +85,52 @@ def performance_rating(games, min_games=10):
         else:
             hi = mid
     return round((lo + hi) / 2)
+
+
+def performance_se(n):
+    """Standard error of a performance rating over n games (score near 50%)."""
+    return 347 / math.sqrt(n)
+
+
+def _rated(games):
+    return [g for g in games if g["rated"] and g["rating"] and g["opp_rating"]]
+
+
+def _pools(games):
+    """Rated games grouped by rating pool (source, time class), biggest pool first."""
+    pools = defaultdict(list)
+    for g in _rated(games):
+        pools[(g["source"], g["time_class"])].append(g)
+    for gs in pools.values():
+        gs.sort(key=lambda g: g["end_time"])
+    return sorted(pools.items(), key=lambda kv: -len(kv[1]))
+
+
+def rolling_performance(games, window=ROLLING_GAMES):
+    """Performance over the last `window` games of each pool, one point per day.
+
+    Uses the average-opponent formula (avg + 400·log10(s / (1 − s))), which is
+    within a few points of the exact performance when opponents are close in
+    rating, as matchmaking ensures.
+    """
+    out = {}
+    for pool, gs in _pools(games):
+        if len(gs) < window:
+            continue
+        points, days = 0.0, {}
+        opp_sum = 0
+        for i, g in enumerate(gs):
+            points += _points(g)
+            opp_sum += g["opp_rating"]
+            if i >= window:
+                old = gs[i - window]
+                points -= _points(old)
+                opp_sum -= old["opp_rating"]
+            if i >= window - 1:
+                s = min(0.98, max(0.02, points / window))
+                days[g["end_time"] // 86400 * 86400] = round(opp_sum / window + 400 * math.log10(s / (1 - s)))
+        out[pool] = sorted(days.items())
+    return out
 
 
 # --- Openings ---------------------------------------------------------------
@@ -265,17 +313,135 @@ def _openings(games, summaries_by_id, color, limit=15):
     return rows[:limit]
 
 
-def _rating_series(games, provisional):
+def _rating_series(games, provisional, rolling):
     series = defaultdict(dict)
     for g in sorted(games, key=lambda g: g["end_time"]):
         if g["rated"] and g["rating"] and g["id"] not in provisional:
             day = g["end_time"] // 86400 * 86400
             series[(g["source"], g["time_class"])][day] = g.get("rating_after", g["rating"])
+    first = min(g["end_time"] for g in games) // 86400 * 86400
+    last = max(g["end_time"] for g in games)
     return [
-        {"source": src, "time_class": tc, "points": sorted(pts.items())}
+        {"source": src, "time_class": tc, "points": sorted(pts.items()),
+         # The rolling curve covers the whole pool history; keep the part inside this view's dates.
+         "rolling": [(d, r) for d, r in rolling.get((src, tc), []) if first <= d <= last]}
         for (src, tc), pts in sorted(series.items())
         if len(pts) >= 2
     ]
+
+
+def _extreme_game(g, tz):
+    return {
+        "date": datetime.fromtimestamp(g["end_time"], tz).strftime("%Y-%m-%d"),
+        "opp_name": g["opp_name"],
+        "opp_rating": g["opp_rating"],
+        "rating": g["rating"],
+        "color": g["color"],
+        "termination": g["termination"],
+        "opening": g["family"],
+        "url": g["url"],
+    }
+
+
+def _extremes(games, tz, provisional):
+    """Per rating pool: win against the highest-rated opponent, loss against the lowest-rated one.
+
+    Provisional games are left out: ratings are still settling then.
+    """
+    rows = []
+    for (src, tc), gs in _pools([g for g in games if g["id"] not in provisional]):
+        if len(gs) < MIN_FILTER_GAMES:
+            continue
+        wins = [g for g in gs if g["result"] == "win"]
+        losses = [g for g in gs if g["result"] == "loss"]
+        rows.append({
+            "source": src,
+            "time_class": tc,
+            "best_win": _extreme_game(max(wins, key=lambda g: (g["opp_rating"], g["end_time"])), tz) if wins else None,
+            "worst_loss": _extreme_game(min(losses, key=lambda g: (g["opp_rating"], -g["end_time"])), tz) if losses else None,
+        })
+    return rows
+
+
+def _main_pool_moves(games):
+    """First-move performance inside the biggest rating pool only (ratings of different pools don't compare)."""
+    pools = _pools(games)
+    if not pools:
+        return None
+    (src, tc), gs = pools[0]
+    out = {"source": src, "time_class": tc}
+    for color in ("white", "black"):
+        groups = defaultdict(list)
+        for g in gs:
+            if g["color"] == color:
+                groups[first_move(g, color)].append(g)
+        out[color] = sorted(
+            ({"move": m, "games": len(v), "performance": performance_rating(v)}
+             for m, v in groups.items() if m and len(v) >= MIN_MOVE_GAMES),
+            key=lambda r: -r["games"],
+        )
+    return out
+
+
+def _switch_analysis(games, color):
+    """Detect a first-move switch and measure it inside one rating pool.
+
+    The pool is the one where both moves were played the most. The other
+    colour's performance over the same two periods separates the effect of the
+    switch from general progress.
+    """
+    months = defaultdict(Counter)
+    for g in games:
+        if g["color"] == color and first_move(g, color):
+            months[datetime.fromtimestamp(g["end_time"], timezone.utc).strftime("%Y-%m")][first_move(g, color)] += 1
+    switch = _repertoire_switch({"months": [{"month": m, "counts": dict(c)} for m, c in sorted(months.items())]})
+    if not switch:
+        return None
+    old, new, month = switch
+    result = {"old": old, "new": new, "month": month}
+    best = None
+    for (src, tc), gs in _pools(games):
+        o = [g for g in gs if g["color"] == color and first_move(g, color) == old]
+        n = [g for g in gs if g["color"] == color and first_move(g, color) == new]
+        k = min(len(o), len(n))
+        if k >= MIN_MOVE_GAMES and (best is None or k > best[0]):
+            best = (k, src, tc, gs, o, n)
+    if best:
+        _, src, tc, gs, o, n = best
+        other = [g for g in gs if g["color"] != color]
+
+        def during(period):
+            return [g for g in other if period[0]["end_time"] <= g["end_time"] <= period[-1]["end_time"]]
+
+        result.update({
+            "source": src, "time_class": tc,
+            "old_games": len(o), "new_games": len(n),
+            "old_perf": performance_rating(o), "new_perf": performance_rating(n),
+            "other_old": performance_rating(during(o)), "other_new": performance_rating(during(n)),
+        })
+    return result
+
+
+def _by_time_class(games, summaries_by_id):
+    rows = []
+    for tc in TIME_CLASSES:
+        gs = [g for g in games if g["time_class"] == tc]
+        if len(gs) < MIN_FILTER_GAMES:
+            continue
+        summaries = [summaries_by_id[g["id"]] for g in gs if g["id"] in summaries_by_id]
+        conv = _conversion(gs, summaries_by_id)
+        losses = [g for g in gs if g["result"] == "loss"]
+        moves = _merge_counts(s["phase"][p] for s in summaries for p in PHASES)
+        rows.append({
+            "time_class": tc,
+            **_wdl(gs),
+            "analysed": len(summaries),
+            "accuracy": _mean(s["accuracy"] for s in summaries),
+            "blunder": _rate(moves, "blunder"),
+            "thrown": round(100 * conv["thrown"] / conv["winning_games"], 1) if conv["winning_games"] else None,
+            "timeouts": round(100 * sum(g["termination"] == "timeout" for g in losses) / len(losses), 1) if losses else None,
+        })
+    return rows
 
 
 def _rating_by_color(games):
@@ -475,19 +641,48 @@ def insights(view):
 
     # Repertoire switch.
     for color in ("white", "black"):
-        switch = _repertoire_switch(view["repertoire"][color])
-        if switch:
-            old, new, month = switch
-            totals = {t["move"]: t for t in view["repertoire"][color]["totals"]}
-            o, n = totals.get(old), totals.get(new)
-            if o and n and o["performance"] and n["performance"]:
-                verdict = "better" if n["performance"] > o["performance"] + 25 else \
-                          "worse" if n["performance"] < o["performance"] - 25 else "about the same"
-                caveat = " Several sites are mixed here: filter on one site for a fair comparison." \
-                    if len(s["sources"]) > 1 else ""
-                out.append(("info", f"As {COLOR_NAMES[color]} you switched from {old} to {new} around {month}. "
-                                    f"Performance: {n['performance']} with {new} ({n['games']} games) vs "
-                                    f"{o['performance']} with {old} ({o['games']} games), {verdict}.{caveat}"))
+        sw = view["switches"][color]
+        if sw:
+            text = f"As {COLOR_NAMES[color]} you switched from {sw['old']} to {sw['new']} around {sw['month']}."
+            if sw.get("source") and None not in (sw["old_perf"], sw["new_perf"], sw["other_old"], sw["other_new"]):
+                delta = sw["new_perf"] - sw["old_perf"]
+                other_delta = sw["other_new"] - sw["other_old"]
+                gain = delta - other_delta
+                verdict = "a gain" if gain > 25 else "a loss" if gain < -25 else "no clear difference"
+                other = COLOR_NAMES["black" if color == "white" else "white"]
+                text += (f" On {_pool_name(sw)}: {sw['new_perf']} with {sw['new']} ({sw['new_games']} games) vs "
+                         f"{sw['old_perf']} with {sw['old']} ({sw['old_games']} games), {delta:+d}. Over the same "
+                         f"periods your {other} performance moved {other_delta:+d}, so the switch itself is worth "
+                         f"about {gain:+d} points: {verdict}.")
+            out.append(("info", text))
+
+    # First moves that perform clearly worse than another one of the same colour (main pool only).
+    mp = view["main_pool_moves"]
+    for color in ("white", "black") if mp else ():
+        total = sum(r["games"] for r in mp[color])
+        rows = [r for r in mp[color] if r["performance"] and r["games"] >= 0.1 * total]
+        if len(rows) < 2:
+            continue
+        best = max(rows, key=lambda r: r["performance"])
+        worst = min(rows, key=lambda r: r["performance"])
+        diff = best["performance"] - worst["performance"]
+        se = math.hypot(performance_se(best["games"]), performance_se(worst["games"]))
+        if diff >= 40 and diff >= 2 * se:
+            out.append(("weak", f"On {_pool_name(mp)}, as {COLOR_NAMES[color]} you perform at {worst['performance']} "
+                                f"with {worst['move']} ({worst['games']} games) but {best['performance']} with "
+                                f"{best['move']} ({best['games']} games): consider playing {best['move']} more."))
+
+    # Weakest time control, on engine-based measures (scores are always near 50% with matchmaking).
+    tcs = [r for r in view["by_time_class"] if r["analysed"] >= 100 and r["accuracy"] is not None]
+    if len(tcs) >= 2:
+        worst = min(tcs, key=lambda r: r["accuracy"])
+        best = max(tcs, key=lambda r: r["accuracy"])
+        if best["accuracy"] - worst["accuracy"] >= 2:
+            text = (f"{TC_LABELS[worst['time_class']].capitalize()} is your weakest time control: game accuracy "
+                    f"{worst['accuracy']:.0f}% vs {best['accuracy']:.0f}% in {TC_LABELS[best['time_class']]}")
+            if worst["thrown"] is not None and best["thrown"] is not None and worst["thrown"] >= best["thrown"] + 5:
+                text += f", and {worst['thrown']:.0f}% of winning positions thrown vs {best['thrown']:.0f}%"
+            out.append(("weak", text + "."))
 
     # Openings whose score is significantly below/above the rest of that colour's games.
     for color in ("white", "black"):
@@ -587,11 +782,15 @@ def build_view(games, summaries_by_id, tz, ctx):
             "first": datetime.fromtimestamp(min(g["end_time"] for g in games), tz).strftime("%Y-%m-%d"),
             "last": datetime.fromtimestamp(max(g["end_time"] for g in games), tz).strftime("%Y-%m-%d"),
         },
-        "rating": _rating_series(games, ctx["provisional"]),
+        "rating": _rating_series(games, ctx["provisional"], ctx["rolling"]),
         "rating_by_color": _rating_by_color(games),
+        "extremes": _extremes(games, tz, ctx["provisional"]),
+        "main_pool_moves": _main_pool_moves(games),
+        "by_time_class": _by_time_class(games, summaries_by_id),
         "monthly": _monthly(games, tz),
         "repertoire": {c: _repertoire(games, tz, c, ctx["move_order"][c]) for c in ("white", "black")},
         "openings": {c: _openings(games, summaries_by_id, c) for c in ("white", "black")},
+        "switches": {c: _switch_analysis(games, c) for c in ("white", "black")},
         "phases": _phase_stats(summaries),
         "time": _time_stats(games, summaries),
         "opponents": _opponents(games),
@@ -639,7 +838,7 @@ def build_report(games, players, tz_name="UTC", recent_games=RECENT_GAMES):
 
     sources = [s for s in SOURCES if sum(g["source"] == s for g in games) >= MIN_FILTER_GAMES]
     time_classes = [tc for tc in TIME_CLASSES if sum(g["time_class"] == tc for g in games) >= MIN_FILTER_GAMES]
-    ctx = {"provisional": _provisional_ids(games), "move_order": _move_order(games)}
+    ctx = {"provisional": _provisional_ids(games), "move_order": _move_order(games), "rolling": rolling_performance(games)}
 
     views = {}
     for src in ("all",) + tuple(sources):
@@ -661,6 +860,7 @@ def build_report(games, players, tz_name="UTC", recent_games=RECENT_GAMES):
         "timezone": tz_name,
         "players": players,
         "recent_games": recent_games,
+        "rolling_games": ROLLING_GAMES,
         "sources": sources,
         "time_classes": time_classes,
         "move_order": ctx["move_order"],

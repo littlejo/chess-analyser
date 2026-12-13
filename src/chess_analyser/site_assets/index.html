@@ -38,7 +38,7 @@
     <section class="grid-2">
       <div class="card">
         <h2>Rating history</h2>
-        <p class="muted small">Last rating of each day, rated games only, leaving out the first 20 games of each pool (provisional rating).</p>
+        <p class="muted small">Solid line: last rating of each day (rated games, first 20 games of each pool left out). Dashed line: your performance over the previous 200 games, which smooths out the random swings.</p>
         <div class="chart"><canvas id="c-rating"></canvas></div>
       </div>
       <div class="card">
@@ -115,6 +115,19 @@
         <div class="mini-tiles" id="conversion"></div>
         <h3>After a game</h3>
         <div class="mini-tiles" id="after"></div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="card">
+        <h2>By time control</h2>
+        <p class="muted small">Scores stay near 50% because of matchmaking: compare accuracy, blunders and conversion instead.</p>
+        <div class="table-wrap"><table class="data" id="t-tc"></table></div>
+      </div>
+      <div class="card">
+        <h2>Best win and worst loss</h2>
+        <p class="muted small">Win against your highest-rated opponent and loss against your lowest-rated one, per rating pool (rated games, provisional period left out).</p>
+        <div class="table-wrap"><table class="data" id="t-extremes"></table></div>
       </div>
     </section>
 
